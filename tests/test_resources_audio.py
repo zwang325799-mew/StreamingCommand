@@ -1,9 +1,10 @@
 import json
-from pathlib import Path
 import numpy as np
 import pytest
 from streamingcommand.audio import audio_file
 from streamingcommand.config import StreamingConfig
+from streamingcommand._runtime.paths import ASSETS
+from streamingcommand import resources
 from streamingcommand.resources import ModelStore, sha256
 
 
@@ -23,18 +24,34 @@ async def test_resampling_preserves_duration_across_blocks(tmp_path):
 
 def test_offline_rejects_corrupt_resources(tmp_path):
     """Require a valid local cache when the model store runs in offline mode."""
-    store = ModelStore(tmp_path, offline=True)
+    config = StreamingConfig.load(ASSETS / "presets/huggingface-release.json")
+    config.cache_dir = str(tmp_path)
+    config.offline = True
+    store = ModelStore.from_config(config)
     with pytest.raises(FileNotFoundError, match="Offline"):
         store.ensure("asr")
 
 
-def test_packaged_adapters_are_complete_and_verified():
-    """Check that both bundled command checkpoints contain their required verified files."""
-    store = ModelStore(offline=True)
-    for name in ("clarification-new", "clarification-latest"):
-        path = store.ensure(name)
-        assert (path / "adapter/adapter_model.safetensors").stat().st_size > 1000000
-        assert (path / "clarify_head.pt").is_file()
+@pytest.mark.parametrize("name", ("clarification-new", "clarification-latest"))
+def test_packaged_adapters_are_complete_and_verified(tmp_path, monkeypatch, local_checkpoint, name):
+    """Verify the legacy package source against its integrity file using temporary assets."""
+    assets = tmp_path / "assets"
+    checkpoint = assets / "models" / name
+    checkpoint.parent.mkdir(parents=True)
+    local_checkpoint.rename(checkpoint)
+    (assets / "models.json").write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(resources, "ASSETS", assets)
+    weights = {path.relative_to(checkpoint).as_posix(): sha256(path)
+               for path in checkpoint.rglob("*") if path.is_file()}
+    (checkpoint / "integrity.json").write_text(json.dumps({"weights": weights}), encoding="utf-8")
+    config = StreamingConfig(offline=True, models={name: {
+        "source": "package", "path": f"assets/models/{name}",
+    }})
+    store = ModelStore.from_config(config)
+    assert store.ensure(name) == checkpoint
+    (checkpoint / "head.safetensors").write_bytes(b"broken")
+    with pytest.raises(ValueError, match="Packaged checkpoint checksum mismatch"):
+        store.ensure(name)
 
 
 def test_config_paths_and_unknown_fields(tmp_path):

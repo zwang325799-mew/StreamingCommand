@@ -2,18 +2,74 @@
   "asr": {
     "backend": "native",
     "device": "auto",
-    "profile": "v15-canto-commit"
+    "profile": "v25-compact-lora",
+    "preview_mode": "off"
   },
   "command": {
-    "model": "clarification-new",
+    "model": "clarification-calibrated",
     "device": "auto",
     "recognition_logic": "original",
+    "parse_partials": false,
+    "acoustic_stop_backend": "zipformer",
+    "use_cuda_graphs": true,
     "candidates": {
-      "I": ["track", "bend", "self rotate", "stop", "bird view", "reset", "move", "clean lens"],
-      "T": ["liver", "pancreas", "stomach", "organ", "all", "ligasure", "straight grasper", "duodenal stump", "grasper", "gallbladder", "curved grasper", "instrument", "knife", "none", "scissor", "harmonic scalpel"],
-      "P": ["forward", "left", "up", "backward", "right", "none", "down"]
+      "I": [
+        "track",
+        "bend",
+        "self rotate",
+        "stop",
+        "bird view",
+        "reset",
+        "move",
+        "clean lens",
+        "zoom in",
+        "zoom out",
+        "spray water",
+        "spray air",
+        "give"
+      ],
+      "T": [
+        "liver",
+        "pancreas",
+        "stomach",
+        "organ",
+        "all",
+        "ligasure",
+        "straight grasper",
+        "duodenal stump",
+        "grasper",
+        "gallbladder",
+        "curved grasper",
+        "instrument",
+        "knife",
+        "none",
+        "scissor",
+        "harmonic scalpel",
+        "cotton swab",
+        "gauze",
+        "syringe",
+        "needle holder",
+        "retractor",
+        "scalpel",
+        "suction tube",
+        "specimen bag",
+        "suture",
+        "surgical clip"
+      ],
+      "P": [
+        "forward",
+        "left",
+        "up",
+        "backward",
+        "right",
+        "none",
+        "down"
+      ]
     }
   },
+  "interval_ms": 800,
+  "endpoint_ms": 240,
+  "max_segment_ms": 16000,
   "models": {
     "asr": {
       "source": "huggingface",
@@ -41,13 +97,31 @@
       "url": "https://huggingface.co/Qwen/Qwen3.5-0.8B",
       "revision": "2fc06364715b967f1860aea9cf38778875588b17"
     },
-    "clarification-new": {
-      "source": "package",
-      "path": "assets/models/clarification-new"
+    "asr-lora": {
+      "source": "huggingface",
+      "url": "https://huggingface.co/humoiww/PhonoCommand-ASR",
+      "revision": "a306e206577dbf074e745974478b277999658eba",
+      "subfolder": "releases/20261130-v25/asr-lora"
     },
-    "clarification-latest": {
-      "source": "package",
-      "path": "assets/models/clarification-latest"
+    "asr-yue-assets": {
+      "source": "huggingface",
+      "url": "https://huggingface.co/humoiww/PhonoCommand-ASR",
+      "revision": "56d26ecd59198d7a932c44fbf776465e10d6749a",
+      "subfolder": "releases/20261130-v25/asr-yue-assets"
+    },
+    "clarification-calibrated": {
+      "source": "huggingface",
+      "url": "https://huggingface.co/humoiww/PhonoCommand-LLM-0.8B",
+      "revision": "ea54076e5c0c4057f9e2b33eb7fbc02ac499284b",
+      "subfolder": "releases/20261130-v25/clarification-calibrated",
+      "expected_step": 336
+    },
+    "acoustic-stop": {
+      "source": "huggingface",
+      "url": "https://huggingface.co/humoiww/PhonoCommand-Stop-KWS",
+      "revision": "b6946858bafe3bb053117bccbdd423edc7a03eef",
+      "subfolder": "releases/20261203-streamingcommand/crf-full-corpus-1000",
+      "variant": "crf-full-corpus-1000"
     }
   }
 }

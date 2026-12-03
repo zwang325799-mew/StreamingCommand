@@ -100,11 +100,6 @@
     "source_sha256": "e06c8600b40d7e4c38a2b2fc0d3fe39ae292ed8b7de7c95e08f14ab76f480c10"
   },
   {
-    "source": "RealtimeTranscriptDemo/asr_canto_continuity.py",
-    "destination": "_runtime/asr_canto_continuity.py",
-    "source_sha256": "a888e9f672a489083b8b753837b9d9d3ca08f2c7568285f7f3a1c1052c81f161"
-  },
-  {
     "source": "RealtimeTranscriptDemo/asr_backend.py",
     "destination": "_runtime/asr_backend.py",
     "source_sha256": "d3f246bd8b67c5d90b997fe3cb8a775db542c7246ee45d9599f8e029bf4a408b"
@@ -153,11 +148,6 @@
     "source": "RealtimeTranscriptDemo/shared_asr.py",
     "destination": "_runtime/shared_asr.py",
     "source_sha256": "0101faacda35c16bdf7fdb4190c0a7ead2c8d3f919ac8285fa19c59d37e9d17a"
-  },
-  {
-    "source": "RealtimeTranscriptDemo/asr_codeswitch_eos.py",
-    "destination": "_runtime/asr_codeswitch_eos.py",
-    "source_sha256": "42e1c97acf10925e4036d549d0a745387e8dc008961d09a75ff60506dc752eec"
   },
   {
     "source": "RealtimeTranscriptDemo/command_backend.py",

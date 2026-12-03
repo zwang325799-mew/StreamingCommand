@@ -10,7 +10,7 @@ class CausalContinuity:
     No command recognition, word matching, confidence from reference answers,
     future audio, second ASR pass, or generated-text editing is used.
     """
-    def __init__(self, backend, count=2, minimum_active_span_ms=0):
+    def __init__(self, backend, count=2, minimum_active_span_ms=0, *, attach=True):
         """Retain the backend's original hooks and attach a bounded recent-audio and hypothesis history."""
         self.backend = backend
         self.count = count
@@ -23,6 +23,7 @@ class CausalContinuity:
         self.record_history=True
         self.fresh_short_transcribe=False
         self.require_long_history_repetition=False
+        self.restore_english_audio_positions = False
         self.timeline = bytearray()
         self.timeline_start = 0
         self.history = []
@@ -30,8 +31,10 @@ class CausalContinuity:
         self.hint = None
         self.original_request = backend.request
         self.original_classifier = backend.acoustic_language_for_final
-        backend.request = self.request
-        backend.acoustic_language_for_final = self.classify
+        self.structured_requests = not attach
+        if attach:
+            backend.request = self.request
+            backend.acoustic_language_for_final = self.classify
 
     def reset(self):
         """Clear buffered PCM, absolute sample offsets, and recent hypotheses at a session boundary."""
@@ -77,6 +80,22 @@ class CausalContinuity:
             return len(re.findall(r'\w+',record['text']))>len(repetition_signature(record['text']))
         return True
 
+    def english_audio_positions(self, job, language, hint, history_agreed):
+        """Distinguish English finals from the acoustic profile used to validate Yue and water."""
+        if language == 'English':
+            return True
+        if language is not None:
+            return False
+        current = (hint.get('temporal_language_queries') or {}).get('current') or hint
+        tag, probability = current.get('native_language_tag'), current.get('language_probability', 0)
+        if tag == 'en' and probability >= .75:
+            return True
+        # Long merged speech has no rolling LID query. Keep continuity across a
+        # brief pause after two agreeing English finals unless current LID is strong.
+        return (len(job.pcm) > 64000 and tag == 'zh' and probability < .9 and history_agreed
+                and len(self.history) >= 2 and all(r['language'] == 'English' for r in self.history[-2:])
+                and 0 <= job.start_sample - self.history[-1]['end'] <= 8000)
+
     async def request(self, op, **kwargs):
         """Supply one aligned audio prefix when eligible, then report coverage for the current segment
         alone.
@@ -97,6 +116,9 @@ class CausalContinuity:
             from .temporal_language import history_agrees
             agreed=history_agrees(self.history,self.minimum_history_agreement,
                                  self.reject_short_repetitions)
+        if self.restore_english_audio_positions and self.english_audio_positions(job, language, hint, agreed):
+            kwargs['audio_position_mode'] = 'restored'
+            kwargs['reuse_stream_prefix'] = False
         if (language=='English' or weak_english) and self.current_eligible(job.pcm) and agreed:
             for record in reversed(self.history[-self.count:]):
                 if not self.previous_eligible(record):
@@ -127,9 +149,16 @@ class CausalContinuity:
             audit['minimum_active_span_ms']=self.minimum_active_span_ms
         if previous:
             prefix=' '.join(r['text'] for r in previous)
-            kwargs.update(context='__PHONO_ACOUSTIC_PREFIX__'+json.dumps(
-                {'context':self.backend.context,'previous_asr_text':prefix},ensure_ascii=False),
-                audio_float32_b64=encode_pcm16(source),language='English',reuse_stream_prefix=False)
+            context = self.backend.context
+            if self.structured_requests:
+                kwargs['previous_asr_text'] = prefix
+                kwargs.pop('arbitration', None)
+                kwargs.pop('domain_prior', None)
+            else:
+                context = '__PHONO_ACOUSTIC_PREFIX__' + json.dumps(
+                    {'context': context, 'previous_asr_text': prefix}, ensure_ascii=False)
+            kwargs.update(context=context, audio_float32_b64=encode_pcm16(source),
+                          language='English', reuse_stream_prefix=False)
             audit.update(previous_ids=[r['id'] for r in previous],previous_asr_text=prefix,
                          model_start_sample=previous[0]['start'],model_end_sample=job.end_sample,
                          model_pcm_sha256=hashlib.sha256(source).hexdigest(),

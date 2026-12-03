@@ -3,12 +3,17 @@ from pathlib import Path
 import pytest
 
 
-def test_native_banks_roundtrip_preserves_weights_and_addresses(tmp_path, monkeypatch):
+@pytest.mark.parametrize('override', (None, 'clone', 'scratch', 'overlap'))
+def test_native_banks_roundtrip_preserves_weights_and_addresses(tmp_path, monkeypatch, override):
     """Check that switching between native banks preserves source bytes and live parameter pointers."""
     import torch
     from safetensors.torch import save_file
     import streamingcommand
     monkeypatch.syspath_prepend(str(Path(streamingcommand.__file__).parent / "workers"))
+    if override is None:
+        monkeypatch.delenv('PHONO_NATIVE_HOST_SWAP_MODE', raising=False)
+    else:
+        monkeypatch.setenv('PHONO_NATIVE_HOST_SWAP_MODE', override)
     from streamingcommand.workers.portable_worker import NativeBanks
     from types import SimpleNamespace
     model = torch.nn.Linear(3, 2, dtype=torch.float16)
@@ -24,6 +29,7 @@ def test_native_banks_roundtrip_preserves_weights_and_addresses(tmp_path, monkey
             (folder / file).write_text("same")
     pointers = {k: v.data_ptr() for k, v in model.named_parameters()}
     bank = NativeBanks(SimpleNamespace(hf_model=model), tmp_path / "primary", tmp_path / "alternate")
+    assert bank.inventory["host_swap_mode"] == (override or "overlap")
     for variant in ("base", "mix75", "v15", "mix75", "base", "v15"):
         bank.select(variant)
         expected = primary if variant == "v15" else alternate if variant == "base" else {k: torch.lerp(alternate[k].float(), primary[k].float(), .75).half() for k in primary}

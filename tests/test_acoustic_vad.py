@@ -8,6 +8,7 @@ import pytest
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT))
 from streamingcommand._runtime.acoustic_vad import AcousticGateConfig,AcousticGateVAD,rms_dbfs
+from streamingcommand._runtime.asr_backend import FakeASR
 from streamingcommand._runtime.streaming import StreamingSession,make_vad
 
 class AlwaysSpeech:
@@ -126,5 +127,99 @@ def test_uncalibrated_safe_onset_does_not_wait_or_reject_immediate_weak_voice():
     assert safe.events[0]['audio_end_ms']==60  # same existing 2-of-3 window
     safe._submit_final('test_end')
     assert safe.final_pcm==[phrase]
+
+
+@pytest.mark.parametrize('highpass', (None, 100))
+def test_relative_gate_finishes_over_background_and_keeps_decoder_pcm(highpass):
+    baseline = Capture(AcousticGateVAD(AlwaysSpeech(), AcousticGateConfig(
+        continuation_uses_raw_vad=True)))
+    gated = Capture(AcousticGateVAD(AlwaysSpeech(), AcousticGateConfig(
+        continuation_uses_raw_vad=True, relative_drop_db=16, sidechain_highpass_hz=highpass)))
+    foreground = tone(-20) * 25
+    background = tone(-42) * 35
+    audio = foreground + background
+    feed_frames(baseline, audio)
+    feed_frames(gated, audio)
+    assert not baseline.final_pcm
+    stopped, = [event for event in gated.events if event['type'] == 'speech.stopped']
+    assert stopped['vad_estimated_speech_end_ms'] == 800
+    assert stopped['audio_end_ms'] == 1040
+    assert gated.final_pcm == [audio[:1040 * 32]]
+    assert len(gated.events) == 2  # Continuous background is not a second onset.
+    assert gated.vad.stats['gated_speech_frames'] >= 12
+
+
+@pytest.mark.parametrize('level', (-38, -42))
+def test_relative_gate_tracks_a_quiet_speaker_from_onset_to_tail(level):
+    gated = Capture(AcousticGateVAD(AlwaysSpeech(), AcousticGateConfig(
+        absolute_floor_dbfs=-55, relative_drop_db=16, sidechain_highpass_hz=100)))
+    audio = tone(level) * 20 + tone(level - 5) * 12 + bytes(640) * 15
+    feed_frames(gated, audio)
+    started, stopped = gated.events
+    assert started['audio_end_ms'] == 60
+    assert stopped['vad_estimated_speech_end_ms'] == 640
+    assert gated.final_pcm == [audio[:880 * 32]]
+
+
+def test_quiet_new_speaker_can_start_after_confirmed_background_has_ended():
+    class Audible:
+        def is_speech(self, frame, rate):
+            return rms_dbfs(frame) > -65
+
+    gate = AcousticGateVAD(Audible(), AcousticGateConfig(
+        absolute_floor_dbfs=-55, continuation_uses_raw_vad=True, relative_drop_db=14))
+    session = Capture(gate)
+    first = tone(-20) * 25 + tone(-43) * 35
+    quiet = bytes(640) * 32
+    weak = tone(-42) * 30
+    feed_frames(session, first + quiet + weak + quiet)
+    starts = [event for event in session.events if event['type'] == 'speech.started']
+    assert len(starts) == len(session.final_pcm) == 2
+    assert weak in session.final_pcm[1]
+
+
+def test_adaptive_endpoint_commits_early_with_the_same_240ms_decoder_tail():
+    class Audible:
+        def is_speech(self, frame, rate):
+            return rms_dbfs(frame) > -65
+
+    def replay(adaptive):
+        gate = AcousticGateVAD(Audible(), AcousticGateConfig(continuation_uses_raw_vad=True))
+        session = StreamingSession(None, None, vad=gate, endpoint_ms=240, endpoint_lookahead_ms=60,
+                                   adaptive_quiet_endpoint=adaptive, preview_mode='off')
+        committed = []
+        session._emit = lambda event: committed.append(session._cursor // 16) if event['type'] == 'speech.stopped' else None
+        feed_frames(session, tone(-28) * 60 + bytes(640) * 16)
+        final, = session._finals
+        return committed, final.pcm, final.end_sample - final.last_voice_end_sample
+
+    baseline, pcm, tail = replay(False)
+    early, early_pcm, early_tail = replay(True)
+    assert baseline == [1500] and early == [1440]
+    assert pcm == early_pcm and tail == early_tail == 240 * 16
+
+
+@pytest.mark.asyncio
+async def test_vad_sidechain_only_keeps_asr_and_acoustic_stop_inputs_identical_to_source():
+    async def emit(event):
+        pass
+
+    gate = AcousticGateVAD(AlwaysSpeech(), AcousticGateConfig(
+        continuation_uses_raw_vad=True, relative_drop_db=16, sidechain_highpass_hz=100))
+    session = StreamingSession(FakeASR(latency_ms=0), emit, vad=gate, preview_mode='off')
+    stop_frames, finals = [], []
+    session.observe_frame = lambda frame, end: stop_frames.append(frame)
+    session.observe_final_input = lambda seg, pcm, start, end: finals.append((pcm, start, end))
+    audio = tone(-22) * 25 + tone(-43) * 35
+    await session.start()
+    try:
+        await session.feed(audio[:1666])
+        await session.feed(audio[1666:])
+        await session.finish()
+    finally:
+        await session.close()
+    assert b''.join(stop_frames) == audio
+    pcm, start, end = finals[0]
+    assert pcm == audio[2 * start:2 * end]
 
 
