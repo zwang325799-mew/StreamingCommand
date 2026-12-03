@@ -226,9 +226,9 @@ I 和 T 至少各含一个值，每组里的名称应非空、唯一。P 非空�
 | `asr.model_dir`、`asr.alternate_model_dir`、`asr.language_model_dir`、`asr.speech_model_dir` | 直接指定 ASR 主模型、参考基座、语种模型和 VAD 的本地目录。 |
 | `asr.compatibility_lock_file` | 与已有 POSIX 部署共用的额外 ASR 锁路径，可选。 |
 | `asr.prompt_echo_guard` | V25 native 默认启用，可设为 `false` 做对照。检测强制英语短音窗中按原顺序大段复读提示词的输出。命中时对外转写为空，已生成的原始解码和 `prompt_echo` 证据保留在事件中。 |
-| `asr.preview_mode` | `standard` 保留流式预览。V25 配置使用 `off`，在端点提交定稿。V25 native 可用 `cpu_draft` 复用 CPU SenseVoice 的空闲 worker 发送草稿。草稿事件为 `transcript.partial`，`is_draft=true`、`preview_source="cpu_sensevoice_draft"`。 |
+| `asr.preview_mode` | V25 发布配置使用 `cpu_draft`，复用 CPU SenseVoice 的空闲 worker 发送草稿。草稿事件为 `transcript.partial`，`is_draft=true`、`preview_source="cpu_sensevoice_draft"`。`standard` 使用流式预览，`off` 只在端点提交定稿。 |
 | `asr.first_preview_ms`、`asr.preview_interval_ms`、`asr.preview_window_ms` | CPU 草稿默认在检测到说话 520 ms 后尝试，间隔 440 ms，音频窗最长 3200 ms。 |
-| `asr.vad_relative_drop_db`、`asr.vad_highpass_hz` | 可选的近场相对电平门控和因果高通，默认关闭。高通只处理 VAD 侧链。Qwen 和声音急停接收原始 PCM。 |
+| `asr.vad_relative_drop_db`、`asr.vad_highpass_hz` | 发布配置使用 14 dB 近场相对电平门控，可设为 `null` 关闭。因果高通默认关闭，只处理 VAD 侧链。Qwen 和声音急停接收原始 PCM。 |
 | `asr.vad_relative_confirm_frames` | 近场门控启用时所需的弱声确认帧数，每帧 20 ms。省略或设为 `null` 时使用 16 帧，在最近 18 帧内确认。可设为 0–20，0 直接应用相对门槛。 |
 | `asr.adaptive_quiet_endpoint` | V25 固定端点的可选早提交。跨度 1.1–1.6 s 且有连续清晰静音的段可提前 60 ms 提交，仍保留 240 ms 原始尾音。默认 `false`。 |
 | `command.parse_partials` | V25 配置设为 `false`，只解析定稿。CPU 草稿只用于展示。已启用的声音急停由独立检测器触发。 |

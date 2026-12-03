@@ -24,6 +24,8 @@ def test_presets_declare_all_active_models():
     assert release.command.model == CALIBRATED_MODEL
     assert release.command.recognition_logic == "original"
     assert release.asr.profile == "v25-compact-lora"
+    assert release.asr.preview_mode == "cpu_draft"
+    assert release.asr.vad_relative_drop_db == 14
     assert release.command.acoustic_stop_mode == "zipformer"
     assert release.models[CALIBRATED_MODEL]["expected_step"] == 336
     assert release.command.candidates == json.loads(

@@ -3,7 +3,8 @@
     "backend": "native",
     "device": "auto",
     "profile": "v25-compact-lora",
-    "preview_mode": "off"
+    "preview_mode": "cpu_draft",
+    "vad_relative_drop_db": 14
   },
   "command": {
     "model": "clarification-calibrated",
