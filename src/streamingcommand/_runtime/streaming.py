@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import asyncio
 from collections import deque
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import importlib
 from pathlib import Path
 import sys
@@ -12,10 +12,12 @@ import time
 try:
     from .asr_backend import encode_pcm16
     from .acoustic_vad import DEFAULT_GATE_CONFIG, AcousticGateVAD
+    from .incomplete_turn import incomplete_prefix
     from .decoding import decode_final
 except ImportError:
     from asr_backend import encode_pcm16
     from acoustic_vad import DEFAULT_GATE_CONFIG, AcousticGateVAD
+    from incomplete_turn import incomplete_prefix
     from decoding import decode_final
 
 SAMPLE_RATE = 16000
@@ -31,6 +33,24 @@ def make_vad(mode=2):
         raise ValueError("WebRTC VAD mode must be 0, 1, 2 or 3")
     module = importlib.import_module("webrtcvad")
     return module.Vad(mode)
+
+
+def configured_vad(asr, spec):
+    """Apply the configured side-chain detectors without changing the raw PCM path."""
+    silero = spec.vad_source != 'webrtc'
+    near = spec.vad_relative_drop_db
+    if not silero and near is None and spec.vad_highpass_hz is None:
+        return None
+    base = make_vad(2) if spec.vad_source != 'silero' else None
+    if silero:
+        base = asr.streaming_speech_vad(spec.vad_silero_threshold, base_vad=base)
+    gate = getattr(asr, 'vad_gate_config', DEFAULT_GATE_CONFIG)
+    confirm = spec.vad_relative_confirm_frames
+    return AcousticGateVAD(base, replace(gate, relative_drop_db=near,
+        relative_confirm_frames=gate.relative_confirm_frames if confirm is None else confirm,
+        relative_residual_onset=spec.vad_relative_residual_onset,
+        sidechain_highpass_hz=spec.vad_highpass_hz,
+        continuation_uses_raw_vad=gate.continuation_uses_raw_vad if not silero or near is not None else False))
 
 
 @dataclass
@@ -51,7 +71,7 @@ class StreamingSession:
                  max_segment_ms=8000, partial_quiet_ms=DEFAULT_PARTIAL_QUIET_MS,
                  first_partial_ms=None, preview_mode="standard", endpoint_lookahead_ms=0,
                  first_preview_ms=520, preview_interval_ms=440, preview_window_ms=3200,
-                 adaptive_quiet_endpoint=False):
+                 adaptive_quiet_endpoint=False, incomplete_pause_hold_ms=0, pause_hold_allowed=None):
         """Initialize the streaming scheduler, VAD framing, decode queues, and per-segment revision state."""
         if interval_ms < 20 or endpoint_ms < 20 or max_segment_ms < interval_ms:
             raise ValueError("Intervals must be >=20ms and max segment >= ASR interval")
@@ -68,6 +88,8 @@ class StreamingSession:
         self.preview_window_ms = preview_window_ms
         self.first_partial_samples = round(self.first_partial_ms * SAMPLE_RATE / 1000)
         self.endpoint_samples = round(endpoint_ms * SAMPLE_RATE / 1000)
+        self.incomplete_pause_hold_samples = incomplete_pause_hold_ms * 16
+        self.pause_hold_allowed = pause_hold_allowed
         if endpoint_lookahead_ms < 0:
             raise ValueError("Endpoint lookahead must be nonnegative")
         self.endpoint_lookahead_samples = round(endpoint_lookahead_ms * SAMPLE_RATE / 1000)
@@ -110,6 +132,9 @@ class StreamingSession:
                       "completed_partials": 0, "completed_finals": 0}
         self.stats["partials_deferred_for_quiet_tail"] = 0
         self.stats.update(language_prefetch_started=0, language_prefetch_reused=0)
+        if self.incomplete_pause_hold_samples:
+            self.stats.update(incomplete_pause_holds=0, incomplete_pause_resumptions=0,
+                              incomplete_pause_timeouts=0)
         self.stats['partials_deferred_for_compute'] = 0
         if self.preview_mode == 'cpu_draft':
             self.stats.update(cpu_drafts_started=0, cpu_drafts_emitted=0,
@@ -226,6 +251,8 @@ class StreamingSession:
         else:
             self._active["pcm"].extend(actual_pcm)
             if speech:
+                if self._active.pop('incomplete_hold_voice_end', None) is not None:
+                    self.stats['incomplete_pause_resumptions'] += 1
                 self._active["last_voice_end"] = end
                 self._active["last_voice_received"] = now
         active = self._active
@@ -250,7 +277,14 @@ class StreamingSession:
             active['language_prefetch_end'] = end
             window_classifier=getattr(self.asr,'acoustic_language_for_window',None)
             if window_classifier is not None:
-                query=window_classifier(bytes(active['pcm']),start_sample=active['start'],end_sample=end)
+                # Attach a draft to the already scheduled current-window LID
+                # query. Keep long turns and the rolling window on language-only CTC.
+                draft_option = {}
+                if (self.incomplete_pause_hold_samples and duration <= 3200 * 16
+                        and active['id'] > self.interrupted_through
+                        and (self.pause_hold_allowed is None or self.pause_hold_allowed())):
+                    draft_option['with_draft'] = True
+                query=window_classifier(bytes(active['pcm']),start_sample=active['start'],end_sample=end, **draft_option)
             else:
                 query=self.asr.acoustic_language_for_final(bytes(active['pcm']))
             task = asyncio.create_task(query)
@@ -259,7 +293,7 @@ class StreamingSession:
             self.stats['language_prefetch_started'] += 1
         if getattr(self.asr, 'prefetch_final_bank', False) and self.preview_mode != 'standard':
             self._maybe_preselect_bank(active, quiet)
-        if self._endpoint_reached(active, quiet):
+        if self._endpoint_reached(active, quiet) and not self._hold_incomplete_pause(active, quiet):
             self._submit_final("vad_silence")
         elif duration >= self.max_segment_samples:
             self._submit_final("max_segment")
@@ -321,6 +355,31 @@ class StreamingSession:
         duration = active['last_voice_end'] - active['start']
         return (quiet >= self.endpoint_samples and 1100 * 16 <= duration <= 1600 * 16
                 and len(recent) == recent.maxlen and all(recent))
+
+    def _hold_incomplete_pause(self, active, quiet):
+        """Latch a same-tail draft at the normal endpoint, without waiting for an unfinished query."""
+        if (quiet >= self.incomplete_pause_hold_samples or active['id'] <= self.interrupted_through
+                or self._finishing or (self.pause_hold_allowed is not None and not self.pause_hold_allowed())):
+            return False
+        voice_end = active['last_voice_end']
+        if active.get('incomplete_hold_checked') == voice_end:
+            return active.get('incomplete_hold_voice_end') == voice_end
+        active['incomplete_hold_checked'] = voice_end
+        task = active.get('language_prefetch')
+        if (task is None or active.get('language_prefetch_voice_end') != voice_end or not task.done()
+                or task.cancelled() or task.exception() is not None):
+            return False
+        hint = task.result()
+        draft = hint.get('endpoint_draft') or {}
+        speech_evidence = hint.get('acoustic_speech_evidence') or {}
+        if (hint.get('native_language_tag') not in ('en', 'zh', 'yue')
+                or not hint.get('language_probability', 0) >= .70 or not draft.get('ctc_posterior', 0) >= .50
+                or speech_evidence.get('speech_confirmed') is False
+                or not incomplete_prefix(draft.get('text', ''))):
+            return False
+        active['incomplete_hold_voice_end'] = voice_end
+        self.stats['incomplete_pause_holds'] += 1
+        return True
 
     def _schedule_draft(self, active, end, quiet):
         """Reserve an idle CPU worker while receiving active speech."""
@@ -397,6 +456,12 @@ class StreamingSession:
         if reason == 'vad_silence' and self.endpoint_lookahead_samples:
             end_sample = active['last_voice_end'] + self.endpoint_samples
         observer = {}
+        if active.get('incomplete_hold_voice_end') == active['last_voice_end']:
+            end_sample = min(end_sample, active['last_voice_end'] + self.endpoint_samples)
+            interrupted = active['id'] <= self.interrupted_through
+            self.stats['incomplete_pause_timeouts'] += int(not interrupted)
+            observer.update(incomplete_pause_hold_ms=(self._cursor - active['last_voice_end']) / 16,
+                            incomplete_pause_interrupted=interrupted)
         if self._quiet_endpoint_frames is not None and reason == 'vad_silence':
             observer["endpoint_observer_ms"] = (self._cursor - end_sample) / 16
         self._emit({"type": "speech.stopped", "segment_id": active["id"],

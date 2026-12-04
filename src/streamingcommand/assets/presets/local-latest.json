@@ -55,32 +55,32 @@
   "models": {
     "acoustic-stop": {
       "source": "local",
-      "path": "/home/zihan/data/code/PhonoCommandDialogue/StopKWSExperiment/zipformer_stop_v5/start_tail_v1"
+      "path": "../../../../../StopKWSExperiment/zipformer_stop_v5/start_tail_v1"
     },
     "asr": {
       "source": "local",
-      "path": "/home/zihan/data/code/PhonoCommandDialogue/WhisperHotword/results/model_data_diagnostic_v15_gpu1_20261016/candidate_model"
+      "path": "../../../../../WhisperHotword/results/model_data_diagnostic_v15_gpu1_20261016/candidate_model"
     },
     "asr-base": {
       "source": "local",
-      "path": "/home/zihan/data/code/PhonoCommandDialogue/WhisperHotword/.model-cache/qwen3-asr-1.7b"
+      "path": "../../../../../WhisperHotword/.model-cache/qwen3-asr-1.7b"
     },
     "speech": {
       "source": "local",
-      "path": "/home/zihan/data/code/PhonoCommandDialogue/WhisperHotword/.model-cache/silero-vad-onnx"
+      "path": "../../../../../WhisperHotword/.model-cache/silero-vad-onnx"
     },
     "language": {
       "source": "local",
-      "path": "/home/zihan/data/code/PhonoCommandDialogue/WhisperHotword/.model-cache/sensevoice-small"
+      "path": "../../../../../WhisperHotword/.model-cache/sensevoice-small"
     },
     "llm-base": {
       "source": "local",
-      "path": "/home/zihan/.cache/huggingface/hub/models--Qwen--Qwen3.5-0.8B/snapshots/2fc06364715b967f1860aea9cf38778875588b17"
+      "path": "~/.cache/huggingface/hub/models--Qwen--Qwen3.5-0.8B/snapshots/2fc06364715b967f1860aea9cf38778875588b17"
     },
     "clarification-hybrid": {
       "source": "local",
       "expected_step": 1392,
-      "path": "/home/zihan/data/code/PhonoCommandDialogue/notebooks/outputs/single_model_clarification/20261119_hybrid_voice_stratified20_gpu0/best"
+      "path": "../../../../../notebooks/outputs/single_model_clarification/20261119_hybrid_voice_stratified20_gpu0/best"
     }
   },
   "offline": true

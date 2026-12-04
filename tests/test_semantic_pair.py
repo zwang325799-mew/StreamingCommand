@@ -1,10 +1,13 @@
 """Boundary/history invariants; scripted predictions are not semantic accuracy."""
 import copy
 import json
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
 
+from streamingcommand import CommandConfig, StreamingCommand, StreamingConfig
+from streamingcommand._runtime.asr_backend import FakeASR
 from streamingcommand._runtime.semantic_pair import PairedCommandSession, validate_logic
 from streamingcommand._runtime.command_models import NEW_MODEL, NEW_CLARIFICATION_CHECKPOINT
 from streamingcommand._runtime.single_command_runtime import SingleCommandRuntime
@@ -84,6 +87,19 @@ class Backend:
     async def parse_turn(self, *args, **kwargs): return self.model.parse_turn(*args, **kwargs)
     # Delegate a paired request to the real runtime with scripted predictions.
     async def parse_pair(self, *args, **kwargs): return self.model.parse_pair(*args, **kwargs)
+
+
+@pytest.mark.asyncio
+async def test_session_recognition_override_disables_incomplete_turn_hold():
+    command = CommandConfig(incomplete_turn_hold_ms=2000, acoustic_stop=False)
+    backend = Backend({})
+    backend.start, backend.close = AsyncMock(), AsyncMock()
+    async with StreamingCommand(StreamingConfig(command=command), asr_backend=FakeASR(), command_backend=backend) as sdk:
+        for logic, expected in (("original", 2000), ("semantic-pair", 0)):
+            async with sdk.session(recognition_logic=logic) as session:
+                started = await anext(session.events())
+                assert started["recognition_logic"] == logic
+                assert started["incomplete_turn_hold_ms"] == expected
 
 
 def final(text, segment, start=0, end=600):

@@ -23,9 +23,19 @@ def test_presets_declare_all_active_models():
     release = StreamingConfig.load(folder / "huggingface-release.json")
     assert release.command.model == CALIBRATED_MODEL
     assert release.command.recognition_logic == "original"
+    assert release.asr.backend == "native"
     assert release.asr.profile == "v25-compact-lora"
     assert release.asr.preview_mode == "cpu_draft"
+    assert release.asr.vad_source == "webrtc"
     assert release.asr.vad_relative_drop_db == 14
+    assert release.asr.vad_relative_confirm_frames == 16
+    assert release.asr.vad_relative_residual_onset is False
+    assert release.asr.adaptive_quiet_endpoint is False
+    assert release.asr.incomplete_pause_hold_ms == 0
+    assert release.endpoint_ms == 240
+    assert release.command.parse_partials is False
+    assert release.command.incomplete_turn_hold_ms == 2000
+    assert CommandConfig().incomplete_turn_hold_ms == 0
     assert release.command.acoustic_stop_mode == "zipformer"
     assert release.models[CALIBRATED_MODEL]["expected_step"] == 336
     assert release.command.candidates == json.loads(
@@ -38,9 +48,14 @@ def test_presets_declare_all_active_models():
         assert source == store.source(name)
         assert source["source"] == "huggingface"
         assert source["revision"] == store._manifest_spec(name, source)["revision"]
-    assert release.models[ACOUSTIC_STOP_RESOURCE]["variant"] == "crf-full-corpus-1000"
+    assert release.models[ACOUSTIC_STOP_RESOURCE] == {
+        "source": "huggingface", "url": "https://huggingface.co/humoiww/PhonoCommand-Stop-KWS",
+        "revision": "261a0fcdce6c572eed73aa7c3a11f8f07d20f534",
+        "subfolder": "releases/20261130-v25/timing-blend-25", "variant": "timing-blend-25",
+    }
     template = StreamingConfig.load(ASSETS / "settings.json")
-    assert template == release
+    example = StreamingConfig.load(Path(__file__).resolve().parents[1] / "example/settings.json")
+    assert template == release == example
 
 
 @pytest.mark.parametrize("entry", [

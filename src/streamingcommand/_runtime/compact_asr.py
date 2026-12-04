@@ -146,6 +146,9 @@ class CompactASR(NativeASR):
     def try_cpu_preview(self, pcm):
         return self._acoustic_language.try_preview(pcm)
 
+    def streaming_speech_vad(self, threshold, *, base_vad=None):
+        return self._speech_evidence.stream(threshold, base_vad=base_vad)
+
     def predict_final_bank(self, pcm, start_sample, end_sample, hint, *, policy=None, context=None):
         """Estimate the bank without mutating the final's temporal language state."""
         state = copy(self._temporal_language if policy is None else policy)

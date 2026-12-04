@@ -53,7 +53,7 @@ python example/live_recognize.py
 
 ## 选择模型和候选
 
-两个样板都显式读取 [example/settings.json](example/settings.json)，默认启用 CPU SenseVoice 草稿和 14 dB 近场门控。发布配置加载 V25 ASR、挤水 LoRA step 12 和粤语声学资源、Clarification step 336，以及 CPU 急停 `crf-full-corpus-1000`。配置可另存到任意目录，按固定提交自动下载并校验全部九项资源。首次空缓存约需 **11.6 GB**。
+两个样板都显式读取 [example/settings.json](example/settings.json)，默认启用 CPU SenseVoice 草稿、WebRTC 14 dB 近场门控（16/18 帧）和固定 300 ms 定稿尾窗。发布配置加载 V25 ASR、挤水 LoRA step 12 和粤语声学资源、Clarification step 336，以及 CPU 急停 `timing-blend-25`。`command.incomplete_turn_hold_ms=2000` 为未闭合短指令保留 2 秒续接窗口，设为 `0` 可关闭。配置可另存到任意目录，按固定提交自动下载并校验全部九项资源。首次空缓存约需 **11.6 GB**。
 
 ```bash
 streaming-command --config example/settings.json download

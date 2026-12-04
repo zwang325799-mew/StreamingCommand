@@ -3,7 +3,6 @@ import asyncio
 from collections import deque
 from contextlib import aclosing, suppress
 import copy
-from dataclasses import replace
 from pathlib import Path
 from ._runtime.asr_profiles import COMPACT_LORA_PROFILE, ENGLISH_POSITION_PROFILE, GLOBAL_POSITION_PROFILE, WATER_COMMAND_PROFILE
 from .config import ACOUSTIC_STOP_BACKENDS, CLARIFICATION_MODELS, StreamingConfig
@@ -343,8 +342,7 @@ class CommandStream:
                                    "archive": self.archive})
         self._archive.event({"type": "session.opened", "source": self._source, "status": self.owner.info()})
         try:
-            from ._runtime.streaming import StreamingSession, make_vad
-            from ._runtime.acoustic_vad import AcousticGateVAD, DEFAULT_GATE_CONFIG
+            from ._runtime.streaming import StreamingSession, configured_vad
             from ._runtime.endpoint_commit_bounded import BoundedYueEndpointCommitSession
             from ._runtime.endpoint_mixed_pause import ClosedUtteranceEndpointSession, MixedLeadInEndpointSession
             from ._runtime.session_profiles import endpoint_policy
@@ -353,7 +351,10 @@ class CommandStream:
             logic = validate_logic(self.recognition_logic if self.owner.commands is not None else "original", self.owner.commands)
             if self.owner.commands is not None:
                 kind = PairedCommandSession if logic == "semantic-pair" else CommandSession
-                self.commands = kind(self.owner.commands, self._emit, self.candidates or self.owner.commands.default_candidates, self.history)
+                hold = self.owner.config.command.incomplete_turn_hold_ms if logic == "original" else 0
+                self.commands = kind(self.owner.commands, self._emit,
+                                     self.candidates or self.owner.commands.default_candidates, self.history,
+                                     incomplete_turn_hold_ms=hold)
                 self._delivered_history = copy.deepcopy(self.commands.history)
             commit_policy = endpoint_policy(self.owner.asr, self.endpoint_ms)
             kind = BoundedYueEndpointCommitSession if commit_policy["continuation_enabled"] else StreamingSession
@@ -363,13 +364,8 @@ class CommandStream:
                 kind = ClosedUtteranceEndpointSession
             spec = self.owner.config.asr
             vad = self.vad
-            if vad is None and (spec.vad_relative_drop_db is not None or spec.vad_highpass_hz is not None):
-                gate = getattr(self.owner.asr, 'vad_gate_config', DEFAULT_GATE_CONFIG)
-                confirm = (gate.relative_confirm_frames if spec.vad_relative_confirm_frames is None
-                           else spec.vad_relative_confirm_frames)
-                vad = AcousticGateVAD(make_vad(2), replace(gate, relative_drop_db=spec.vad_relative_drop_db,
-                    relative_confirm_frames=confirm,
-                    sidechain_highpass_hz=spec.vad_highpass_hz))
+            if vad is None:
+                vad = configured_vad(self.owner.asr, spec)
             draft_timing = {}
             if spec.preview_mode == 'cpu_draft':
                 draft_timing = dict(first_preview_ms=spec.first_preview_ms, preview_interval_ms=spec.preview_interval_ms,
@@ -378,10 +374,17 @@ class CommandStream:
             if spec.adaptive_quiet_endpoint and commit_policy['name'] == 'fixed_vad_lookahead':
                 adaptive_endpoint['adaptive_quiet_endpoint'] = True
                 commit_policy.update(adaptive_observer_ms=0, adaptive_turn_range_ms=[1100, 1600])
+            pause_hold_ms = (spec.incomplete_pause_hold_ms if self.endpoint_ms == 240
+                             and commit_policy.get("endpoint_lookahead_ms") == 60
+                             and not spec.adaptive_quiet_endpoint else 0)
+            pause_hold_allowed = None
+            if pause_hold_ms and self.commands is not None:
+                pause_hold_allowed = lambda: self.commands._pending_clarification is None
             self.audio = kind(self.owner.asr, self._transcript, interval_ms=self.interval_ms,
                 endpoint_ms=self.endpoint_ms, max_segment_ms=self.max_segment_ms, vad=vad,
                 preview_mode=spec.preview_mode, **draft_timing, **adaptive_endpoint,
-                endpoint_lookahead_ms=commit_policy.get("endpoint_lookahead_ms", 0))
+                endpoint_lookahead_ms=commit_policy.get("endpoint_lookahead_ms", 0),
+                incomplete_pause_hold_ms=pause_hold_ms, pause_hold_allowed=pause_hold_allowed)
             if self._archive.audio_enabled and self._archive.events_enabled:
                 self.audio.observe_final_input = self._archive.asr_input
             stop_backend = self.owner.acoustic_stop_backend
@@ -397,6 +400,8 @@ class CommandStream:
             await self._emit({"type": "session.started", "sample_rate": 16000, "implementation": "streamingcommand",
                               "interval_ms": self.interval_ms, "endpoint_ms": self.endpoint_ms,
                               "preview_mode": self.audio.preview_mode,
+                              "incomplete_pause_hold_ms": pause_hold_ms,
+                              "incomplete_turn_hold_ms": self.commands.incomplete_turn_hold_ms if self.commands else 0,
                               "first_partial_ms": self.audio.first_partial_ms if spec.preview_mode == "standard" else None,
                               **draft_timing,
                               "command_parse_partials": (self.commands is not None and spec.preview_mode != 'cpu_draft'

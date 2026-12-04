@@ -4,13 +4,19 @@
     "device": "auto",
     "profile": "v25-compact-lora",
     "preview_mode": "cpu_draft",
-    "vad_relative_drop_db": 14
+    "vad_source": "webrtc",
+    "vad_relative_drop_db": 14,
+    "vad_relative_confirm_frames": 16,
+    "vad_relative_residual_onset": false,
+    "adaptive_quiet_endpoint": false,
+    "incomplete_pause_hold_ms": 0
   },
   "command": {
     "model": "clarification-calibrated",
     "device": "auto",
     "recognition_logic": "original",
     "parse_partials": false,
+    "incomplete_turn_hold_ms": 2000,
     "acoustic_stop_backend": "zipformer",
     "use_cuda_graphs": true,
     "candidates": {
@@ -120,9 +126,9 @@
     "acoustic-stop": {
       "source": "huggingface",
       "url": "https://huggingface.co/humoiww/PhonoCommand-Stop-KWS",
-      "revision": "b6946858bafe3bb053117bccbdd423edc7a03eef",
-      "subfolder": "releases/20261203-streamingcommand/crf-full-corpus-1000",
-      "variant": "crf-full-corpus-1000"
+      "revision": "261a0fcdce6c572eed73aa7c3a11f8f07d20f534",
+      "subfolder": "releases/20261130-v25/timing-blend-25",
+      "variant": "timing-blend-25"
     }
   }
 }

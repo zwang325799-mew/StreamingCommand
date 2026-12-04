@@ -182,16 +182,22 @@ class AcousticLanguageHint:
         model = self._model.model
         language_projection = model.ctc.log_softmax
         first_text = ''
+        posterior = 0.
 
         def combined(encoded):
-            nonlocal first_text
+            nonlocal first_text, posterior
             first = language_projection(encoded)
             token = int(first[0, 0].argmax().item())
             if token != model.blank_id:
                 first_text = self._model.kwargs['tokenizer'].decode([token])
             # Keep the existing full CTC projection for the draft. Dynamic
             # INT8 scaling across frames can change if its input is sliced.
-            return self._full_projection(encoded)
+            logits = self._full_projection(encoded)
+            peak, ids = logits[0, 4:].max(dim=-1)
+            emitted = peak[ids != model.blank_id]
+            if emitted.numel():
+                posterior = float(emitted.mean().exp().item())
+            return logits
 
         model.ctc.log_softmax = combined
         try:
@@ -199,7 +205,7 @@ class AcousticLanguageHint:
         finally:
             model.ctc.log_softmax = language_projection
         return {'hint': self._language_result(first_text, pcm, started),
-                'draft': self._draft_result(outputs, pcm, started)}
+                'draft': {**self._draft_result(outputs, pcm, started), 'ctc_posterior': posterior}}
 
     def _frontend_options(self):
         """Supply feature dither at FunASR construction so it survives frontend resets."""
@@ -292,17 +298,26 @@ class AcousticLanguageHint:
                 await inference
                 raise
 
-    async def preview(self, pcm):
-        """Run a display draft on an already reserved CPU worker."""
+    async def _cpu_draft_query(self, operation, pcm):
+        """Drain the reply from an already reserved CPU worker even on cancellation."""
         async with self._lock:
             if self.device != 'cpu' or not self.is_loaded:
                 raise RuntimeError('CPU draft worker is not ready')
-            inference = asyncio.create_task(self._cpu_query('preview', pcm))
+            inference = asyncio.create_task(self._cpu_query(operation, pcm))
             try:
-                return (await asyncio.shield(inference))['draft']
+                return await asyncio.shield(inference)
             except asyncio.CancelledError:
                 await inference
                 raise
+
+    async def preview(self, pcm):
+        """Run a display draft on an already reserved CPU worker."""
+        return (await self._cpu_draft_query('preview', pcm))['draft']
+
+    async def classify_with_draft(self, pcm):
+        """Return separate LID and draft evidence from the same encoder invocation."""
+        result = await self._cpu_draft_query('classify_with_draft', pcm)
+        return {**result['hint'], 'endpoint_draft': result['draft']}
 
     async def close(self):
         """Release the helper process or model and shut down its owned executor."""

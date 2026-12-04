@@ -5,7 +5,7 @@ from .asr_profiles import ASR_PROFILE_VERSIONS
 from .temporal_language import TemporalLanguage
 
 
-async def acoustic_language_for_window(self,raw,*,start_sample,end_sample):
+async def acoustic_language_for_window(self,raw,*,start_sample,end_sample,with_draft=False):
     """Evaluate current and rolling audio windows and return their causal language hints."""
     # Snapshot at submission: only the specified received samples enter
     # the query, even when a large feed packet contains newer audio.
@@ -17,15 +17,25 @@ async def acoustic_language_for_window(self,raw,*,start_sample,end_sample):
     rolling=bytes(helper.timeline[a:b])
     speech_helper=getattr(self,'_speech_evidence',None)
     speech_evidence=None
+    shared_window = False
+    current_query = (self._acoustic_language.classify(raw, with_draft=True) if with_draft
+                     else helper.original_classifier(raw))
     if len(raw)<=64000 and getattr(self,'parallel_language_queries',False):
-        queries=[helper.original_classifier(raw),helper.original_classifier(rolling)]
+        shared_window = with_draft and start == start_sample
+        queries = [current_query] if shared_window else [current_query, helper.original_classifier(rolling)]
         if speech_helper is not None:queries.append(speech_helper.classify(raw))
         answers=await asyncio.gather(*queries)
-        current,previous=answers[:2]
-        if speech_helper is not None:speech_evidence=answers[2]
+        current = answers[0]
+        previous = current if shared_window else answers[1]
+        if speech_helper is not None:speech_evidence=answers[-1]
     else:
-        current=await helper.original_classifier(raw)
+        current=await current_query
         previous=None
+    if with_draft:
+        draft = current.get('endpoint_draft')
+        current = {key: value for key, value in current.items() if key != 'endpoint_draft'}
+        if shared_window:
+            previous = current
     pair={'current_start_sample':start_sample,'current_end_sample':end_sample,
           'rolling_start_sample':start,'rolling_end_sample':end_sample,
           'rolling_pcm_sha256':hashlib.sha256(rolling).hexdigest(),
@@ -33,8 +43,10 @@ async def acoustic_language_for_window(self,raw,*,start_sample,end_sample):
     if len(raw)<=64000:
         pair['rolling']=(previous if previous is not None else
                          await helper.original_classifier(rolling))
-    return {**current,'temporal_language_queries':pair,
-            'acoustic_speech_evidence':speech_evidence}
+    result = {**current,'temporal_language_queries':pair, 'acoustic_speech_evidence':speech_evidence}
+    if with_draft:
+        result['endpoint_draft'] = draft
+    return result
 
 async def final_language_hint(self, pcm, *, start_sample, end_sample, prefetched_acoustic_hint):
     """Choose the final language from the same causal acoustic observations."""

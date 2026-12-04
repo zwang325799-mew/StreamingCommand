@@ -38,6 +38,7 @@ class AcousticGateConfig:
     relative_confirm_frames: int = 16
     relative_long_turn_ms: int | None = 2200
     relative_idle_margin_db: float = 9.0
+    relative_residual_onset: bool = False
 
     def __post_init__(self):
         """Reject inconsistent acoustic thresholds, calibration limits, or hysteresis settings."""
@@ -128,6 +129,8 @@ class AcousticGateVAD:
         self._active = False
         self._speaker_levels = deque(maxlen=40)
         self._faint_voiced = deque(maxlen=self.config.relative_confirm_frames + 2)
+        self._residual_levels = (deque(maxlen=self.config.relative_confirm_frames + 2)
+                                 if self.config.relative_residual_onset else None)
         self._background_reference = None
         self._background_quiet = 0
         self._active_frames = 0
@@ -147,9 +150,32 @@ class AcousticGateVAD:
             self._speaker_levels.clear()
             self._faint_voiced.clear()
             self.speaker_rms_dbfs = None
+        if active and not self._active and self._residual_levels is not None:
+            self._residual_levels.clear()
+            self._background_reference = None
+            self._background_quiet = 0
         if self._long_turn_frames is not None:
             self._active_frames = self._active_frames + 1 if active else 0
         self._active = bool(active)
+        if hasattr(self.base_vad, 'set_active'):
+            self.base_vad.set_active(self._active)
+
+    def _residual_onset_threshold(self, level, audible_floor, threshold):
+        """Protect idle onset against audible residuals from the preceding relative endpoint."""
+        levels = sorted(self._residual_levels)
+        if not levels:
+            self._background_reference = None
+            return None
+        residual = levels[len(levels) // 2]
+        if level < max(audible_floor, residual - 8):
+            self._background_quiet += 1
+            if self._background_quiet >= 3:
+                self._background_reference = None
+                self._residual_levels.clear()
+                return None
+        else:
+            self._background_quiet = 0
+        return max(threshold, residual + 6)
 
     def _relative_threshold(self, raw, level, threshold):
         """Distinguish a sustained, audible level drop from WebRTC hangover on silence."""
@@ -163,6 +189,8 @@ class AcousticGateVAD:
         audible_floor = max(self.config.absolute_floor_dbfs, self.noise_dbfs + self.config.onset_snr_db)
         if self._background_reference is not None:
             near = self._background_reference - drop
+            if not self._active and self._residual_levels is not None:
+                return self._residual_onset_threshold(level, audible_floor, threshold)
             if not self._active and self.config.relative_idle_margin_db:
                 # Carry the observed background across the final. The existing
                 # two-of-three onset vote still applies to a louder return.
@@ -176,20 +204,34 @@ class AcousticGateVAD:
                 return max(threshold, near + self.config.relative_idle_margin_db)
             if raw and audible_floor <= level < near:
                 self._background_quiet = 0
+                if self._residual_levels is not None:
+                    self._residual_levels.append(level)
             elif raw and level >= max(near, audible_floor):
                 self._background_reference = None
                 self._faint_voiced.clear()
+                if self._residual_levels is not None:
+                    self._residual_levels.clear()
             else:
                 self._background_quiet += 1
                 if self._background_quiet >= 20:
                     self._background_reference = None
+                    if self._residual_levels is not None:
+                        self._residual_levels.clear()
+                        self._faint_voiced.clear()
             if self._background_reference is not None:
                 return max(threshold, near)
         if self._active and speaker is not None:
-            self._faint_voiced.append(raw and audible_floor <= level < speaker - drop)
+            faint = raw and audible_floor <= level < speaker - drop
+            self._faint_voiced.append(faint)
+            if self._residual_levels is not None:
+                self._residual_levels.append(level if faint else None)
             if sum(islice(reversed(self._faint_voiced), confirm + 2)) >= confirm:
                 self._background_reference = speaker
                 self._background_quiet = 0
+                if self._residual_levels is not None:
+                    measured = [value for value in self._residual_levels if value is not None]
+                    self._residual_levels.clear()
+                    self._residual_levels.extend(measured)
                 return max(threshold, speaker - drop)
         return None
 
@@ -247,4 +289,5 @@ class AcousticGateVAD:
     def description(self):
         """Return the effective gate settings for session metadata."""
         return {'kind': 'adaptive_rms_gate', 'config': asdict(self.config),
+                'base_vad': getattr(self.base_vad, 'description', {'kind': 'webrtcvad', 'mode': 2}),
                 'noise_dbfs': self.noise_dbfs, 'stats': dict(self.stats)}

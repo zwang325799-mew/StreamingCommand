@@ -51,6 +51,10 @@ class ASRConfig:
     vad_relative_confirm_frames: int | None = None
     vad_highpass_hz: float | None = None
     adaptive_quiet_endpoint: bool = False
+    vad_source: str = "webrtc"
+    vad_silero_threshold: float = .4
+    vad_relative_residual_onset: bool = False
+    incomplete_pause_hold_ms: int = 0
 
     def __post_init__(self):
         """Check that the ASR backend exists and that the profile uses a single engine."""
@@ -83,6 +87,22 @@ class ASRConfig:
             raise ValueError("asr.vad_highpass_hz must be in [20, 300]")
         if type(self.adaptive_quiet_endpoint) is not bool:
             raise ValueError("asr.adaptive_quiet_endpoint must be a boolean")
+        if self.vad_source not in ("webrtc", "webrtc_silero", "silero"):
+            raise ValueError("asr.vad_source must be webrtc, webrtc_silero or silero")
+        if self.vad_source != "webrtc" and (
+                self.backend != "native" or self.profile != COMPACT_LORA_PROFILE):
+            raise ValueError("Streaming Silero requires native v25-compact-lora")
+        if (type(self.vad_silero_threshold) not in (int, float)
+                or not .15 <= self.vad_silero_threshold <= .95):
+            raise ValueError("asr.vad_silero_threshold must be in [.15, .95]")
+        if type(self.vad_relative_residual_onset) is not bool or (
+                self.vad_relative_residual_onset and self.vad_relative_drop_db is None):
+            raise ValueError("asr.vad_relative_residual_onset requires a relative energy drop")
+        hold = self.incomplete_pause_hold_ms
+        if type(hold) is not int or (hold != 0 and not 320 <= hold <= 900):
+            raise ValueError("asr.incomplete_pause_hold_ms must be 0 or in [320, 900]")
+        if hold and self.preview_mode != "cpu_draft":
+            raise ValueError("asr.incomplete_pause_hold_ms requires cpu_draft")
         if self.lora_weights is not None or self.lora_sha256 is not None:
             if (not isinstance(self.lora_weights, str) or not self.lora_weights.strip()
                     or not isinstance(self.lora_sha256, str) or not re.fullmatch(r"[0-9a-f]{64}", self.lora_sha256)):
@@ -114,6 +134,7 @@ class CommandConfig:
     acoustic_stop_templates: str | None = None
     acoustic_stop_same_keyword_cooldown_ms: int = 0
     parse_partials: bool = True
+    incomplete_turn_hold_ms: int = 0
 
     def __post_init__(self):
         """Validate inline candidates and require a single candidate source."""
@@ -121,6 +142,9 @@ class CommandConfig:
             raise ValueError("command.acoustic_stop must be a boolean")
         if type(self.parse_partials) is not bool:
             raise ValueError("command.parse_partials must be a boolean")
+        hold = self.incomplete_turn_hold_ms
+        if type(hold) is not int or not 0 <= hold <= 2500:
+            raise ValueError("command.incomplete_turn_hold_ms must be in [0, 2500]")
         if self.acoustic_stop_backend not in ACOUSTIC_STOP_BACKENDS:
             raise ValueError("command.acoustic_stop_backend must be template or zipformer")
         cooldown = self.acoustic_stop_same_keyword_cooldown_ms

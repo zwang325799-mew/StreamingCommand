@@ -58,16 +58,14 @@ class PooledAcousticLanguageHint(AcousticLanguageHint):
                 await self._close_workers()
                 raise
 
-    async def _compute(self, key, pcm):
+    async def _compute(self, key, pcm, with_draft):
         """Borrow one worker, save a hint in the bounded cache, and return the worker even after failure."""
         started = time.monotonic()
         worker = await self._available.get()
         queue_ms = (time.monotonic() - started) * 1000
         try:
-            if worker is self:
-                result = await super().classify(pcm)
-            else:
-                result = await worker.classify(pcm)
+            classify = 'classify_with_draft' if with_draft else 'classify'
+            result = await getattr(super() if worker is self else worker, classify)(pcm)
             self.query_stats['computed'] += 1
             if self.cache_size:
                 self._cache[key] = dict(result)
@@ -80,14 +78,14 @@ class PooledAcousticLanguageHint(AcousticLanguageHint):
             self._available.put_nowait(worker)
             self._inflight.pop(key, None)
 
-    async def classify(self, pcm):
+    async def classify(self, pcm, *, with_draft=False):
         """Reuse identical PCM requests and shield shared inference from an individual caller's
         cancellation.
         """
         if self._available is None or self._closing_pool:
             raise RuntimeError('Language pool is not ready')
         self.query_stats['requests'] += 1
-        key = (len(pcm), hashlib.sha256(pcm).digest())
+        key = (len(pcm), hashlib.sha256(pcm).digest(), with_draft)
         if key in self._cache:
             self.query_stats['cache_hits'] += 1
             self._cache.move_to_end(key)
@@ -97,7 +95,7 @@ class PooledAcousticLanguageHint(AcousticLanguageHint):
         task = self._inflight.get(key)
         reused = task is not None
         if task is None:
-            task = asyncio.create_task(self._compute(key, bytes(pcm)))
+            task = asyncio.create_task(self._compute(key, bytes(pcm), with_draft))
             self._inflight[key] = task
         else:
             self.query_stats['inflight_hits'] += 1
